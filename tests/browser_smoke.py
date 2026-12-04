@@ -66,9 +66,9 @@ def browser_flow(browser,url,tag):
     wait_ui(page)
     tab(page,'Stock overview');wait_ui(page)
     stock=page.locator('form').filter(has=page.get_by_role('button',name='Record stock' if tag=='render' else 'Save stock',exact=True)).first
-    stock.get_by_label('Product',exact=True).select_option(label='Test component')
-    stock.get_by_label('Warehouse',exact=True).select_option(label='North logistics center')
-    stock.get_by_label('Total quantity' if tag=='render' else 'Quantity',exact=True).fill('120')
+    stock.locator('[name="product_id"]').select_option(label='Test component')
+    stock.locator('[name="warehouse_id"]').select_option(label='North logistics center')
+    stock.locator('[name="quantity"]').fill('120')
     stock.get_by_role('button',name='Record stock' if tag=='render' else 'Save stock',exact=True).click()
     expect(page.get_by_role('cell',name='120',exact=True)).to_be_visible(timeout=20000)
     wait_ui(page);tab(page,'Warehouses');wait_ui(page)
