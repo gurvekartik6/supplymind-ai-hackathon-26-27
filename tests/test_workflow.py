@@ -402,17 +402,28 @@ def test_network_and_historical_snapshot_scope(setup):
     assert o.get('/api/v1'+root+'/digital-twin').status_code==404
 
 def test_model_followup_and_localized_evidence(setup,monkeypatch):
-    from app import local_model
+    import json
+    from app import agent_team
     a,f,o,root,order=setup
     monkeypatch.setenv('ENABLE_LOCAL_MODEL','true')
-    monkeypatch.setattr(local_model,'choose_tools',lambda *args,**kwargs:['detect_stock_shortage'])
-    monkeypatch.setattr(local_model,'follow_up',lambda *args,**kwargs:['check_stock_availability'])
+    monkeypatch.setenv('LOCAL_CHAT_MODEL','fixture-model')
+    def fake_model(path,payload,timeout=8):
+        system=payload['messages'][0]['content']
+        data=json.loads(payload['messages'][1]['content'])
+        if 'Manager Agent' in system:
+            return {'choices':[{'message':{'content':json.dumps({'agents':['inventory']})}}]}
+        if 'final SupplyMind AI Manager' in system:
+            return {'choices':[{'message':{'content':json.dumps({'executive_summary':'Stock shortage checked.','recommended_actions':[],'major_risks':['Approval required.'],'approval_required':True})}}]}
+        refs=[e['trace_id'] for e in data.get('evidence',[])]
+        return {'choices':[{'message':{'content':json.dumps({'summary':'Checked stock.','findings':['Shortage recorded.'],'risks':[],'recommendations':[],'evidence_refs':refs[:1]})}}]}
+    monkeypatch.setattr(agent_team,'model_request',fake_model)
     r=post(a,root+'/copilot',{'order_id':order,'message':'Analyze stock','workflow':'auto','locale':'mr'})
-    assert r['status']=='COMPLETED' and r['result']['selection_mode']=='local_model'
-    assert r['result']['selected_tools']==['detect_stock_shortage','check_stock_availability']
+    assert r['status']=='COMPLETED' and r['result']['selection_mode']=='llm_manager'
+    assert r['result']['selected_agents']==['inventory','validation']
+    assert {'detect_stock_shortage','check_stock_availability'}.issubset(r['result']['selected_tools'])
     summary=r['result']['localized_summary']
     assert summary['language']=='mr' and not summary['fallback']
-    assert summary['facts'][0]['values']['shortage']==80
+    assert any(fact['values'].get('shortage')==80 for fact in summary['facts'])
     assert get(a,root+'/records/purchases')==[]
 
 def test_opt_in_approved_worker_resume(setup):
@@ -561,13 +572,15 @@ def test_disruption_triage_and_resolution(setup):
     assert next(d for d in get(a,root+'/disruption-register') if d['id']==did)['status']=='RECOVERY_PLANNED'
 
 def test_queue_beyond_first_hundred_orders(setup):
+    import uuid
     from app.db import Order
     a,f,o,root,order=setup
     oid=root.split('/')[-1]
+    prefix=uuid.uuid4().hex[:16]
     with Session.begin() as s:
         source=s.get(Order,order)
         for i in range(101):
-            s.add(Order(org_id=oid,customer=source.customer,customer_id=source.customer_id,product_id=source.product_id,quantity=1,deadline_days=3,id=f'00000000-0000-0000-0000-{i:012d}'))
+            s.add(Order(org_id=oid,customer=source.customer,customer_id=source.customer_id,product_id=source.product_id,quantity=1,deadline_days=3,id=f'{prefix}-{i:012d}'))
     queued=post(a,root+'/workflow-jobs/enqueue')['queued']
     assert len(queued)==1
 
@@ -757,12 +770,15 @@ def test_automatic_evidence_delegation_without_model(setup,monkeypatch):
     r=post(a,root+'/copilot',{'order_id':order,'message':'Analyze stock','workflow':'auto','locale':'en'})
     assert r['status']=='COMPLETED'
     result=r['result']
+    assert result['mode']=='multi_agent_langgraph'
     assert result['selection_mode']=='keyword_router'
-    assert 'calculate_disruption_impact' in result['selected_tools']
-    assert 'evaluate_supplier_risk' in result['selected_tools']
+    assert result['selected_agents']==['inventory','validation']
+    assert {'get_inventory','check_stock_availability','detect_stock_shortage'}.issubset(result['selected_tools'])
+    assert 'validate_business_policy' in result['selected_tools']
     assert len(result['selected_tools'])==len(set(result['selected_tools']))
     traces={e['trace_id'] for e in result['events']}
-    assert all(d['source_trace_id'] in traces for d in result['delegation_decisions'])
+    assert traces and result['trace_ids']==[e['trace_id'] for e in result['events']]
+    assert result['external_commitments'] is False
     assert get(a,root+'/dashboard')['committed_paise']==0
 
 def test_expanded_business_tool_evidence(setup):

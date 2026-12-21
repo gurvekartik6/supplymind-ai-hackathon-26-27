@@ -89,61 +89,249 @@ def resume_graph(selected,snap,thread_id,saved=None,previous=None):
   state=graph.invoke(None,config=config)
   if graph.get_state(config).next:raise RuntimeError('Graph did not complete')
  return state['events'],saver.export()
-@app.post(P+'/copilot')
-def copilot(data:CopilotInput,ctx=Depends(org_context,scope="function"),s=Depends(db,scope="function")):
- return analyze(data,ctx,s,[])
-def analyze(data,ctx,s,history):
- if data.locale not in LOCALES: error(422,'Unsupported locale')
- oid=ctx[1].org_id;lock_org(s,oid);owned(s,Order,data.order_id,oid);snap=tool_snapshot(s,oid,data.order_id)
 
- from .knowledge import search,SearchInput
- evidence=search(SearchInput(query=data.message,semantic=False),ctx,s)
- retrieval_mode='lexical'
- if model_enabled() and embedding_model() and engine.dialect.name=='postgresql':
-  from fastapi import HTTPException
-  try:
-   evidence=search(SearchInput(query=data.message,hybrid=True),ctx,s);retrieval_mode='hybrid'
-  except HTTPException as exc:
-   if exc.status_code!=503:raise
-   retrieval_mode='lexical_fallback'
- # Structured workflow selection uses no external provider, and never grants permissions.
- workflow=select_workflow(data.message) if data.workflow=='auto' else data.workflow
- selected=TEMPLATES[workflow]
- selection_mode='keyword_router' if data.workflow=='auto' else 'explicit_template'
- if data.workflow=='auto' and model_enabled():
-  from .local_model import choose_tools
-  try:
-   selected=choose_tools(data.message,[{'name':x['name'],'description':x['description']} for x in metadata()],{'prior_turns':history,'retrieved_business_evidence':[{'title':d.get('title',''),'content':d.get('content','')[:1200]} for d in evidence['results'][:5]]});selection_mode='local_model'
-  except RuntimeError: selection_mode='keyword_fallback'
- run=AgentRun(org_id=oid,order_id=data.order_id,user_id=ctx[0].id,request=data.message,locale=data.locale,status='FAILED',result={})
- try:
-  events=run_graph(selected,snap)
-  if selection_mode=='local_model' and len(selected)<6:
-   from .local_model import follow_up
-   allowed=[{'name':x['name'],'description':x['description']} for x in metadata() if x['name'] not in selected]
-   try:
-    more=follow_up(data.message,allowed,events,history)[:6-len(selected)]
-    events.extend(run_graph(more,snap));selected=selected+more
-   except RuntimeError: selection_mode='local_model_partial'
-  delegation=[]
-  if (data.workflow=='auto' and selection_mode in ('keyword_router','keyword_fallback')) or data.workflow=='recovery':
-   delegation=evidence_followups(events,selected)
-   if data.workflow=='recovery':
-    source=next((e for e in events if e['tool']=='optimize_procurement'),None)
-    if source:
-     for name,reason in [('rank_recovery_plans','Compare recorded procurement alternatives'),('validate_constraints','Check recovery feasibility independently')]:
-      if name not in selected and all(d['tool']!=name for d in delegation):
-       delegation.append({'tool':name,'source_trace_id':source['trace_id'],'reason':reason})
-   more=[d['tool'] for d in delegation]
-   if more:events.extend(run_graph(more,snap));selected=selected+more
-  from .summaries import summary
-  localized=summary(data.locale,events,evidence['results'])
-  run.status='COMPLETED'
-  run.result={'events':events,'mode':'deterministic_langgraph','workflow':workflow,'selection_mode':selection_mode,'selected_tools':selected,'delegation_decisions':delegation,'knowledge_evidence':evidence['results'],'snapshot_fingerprint':fingerprint(snapshot(s,oid,data.order_id)),'external_commitments':False,'locale_requested':data.locale,'localized_summary_available':not localized['fallback'],'localized_summary':localized,'retrieval_mode':retrieval_mode,'knowledge_retrieved_before_selection':True,'prior_turns_used':len(history),'summary':{'status':'COMPLETED','tools_completed':len(events),'workflow':workflow,'evidence_count':len(evidence['results'])},'request_interpretation':selection_mode}
- except Exception as exc:
-  # Never return internal exception text or sensitive data.
-  run.result={'error':'Workflow could not complete. No operational action executed.','error_type':type(exc).__name__,'external_commitments':False}
- s.add(run);s.flush();audit(s,ctx,'agent.run',{'run_id':run.id,'status':run.status});return output(run)
+def _failed_team_result(workflow, error_type, message='Agent workflow could not complete. No operational action executed.'):
+    return {
+        'error': message,
+        'error_type': error_type,
+        'mode': 'multi_agent_langgraph',
+        'workflow': workflow,
+        'execution_status': 'FAILED',
+        'selected_agents': [],
+        'agent_outputs': {},
+        'events': [],
+        'trace_ids': [],
+        'selected_tools': [],
+        'failed_tools': [],
+        'final_report': {
+            'executive_summary': message,
+            'recommended_actions': [],
+            'major_risks': ['Workflow execution failed; review logs before retrying.'],
+            'approval_required': True,
+            'mode': 'deterministic_fallback',
+        },
+        'external_commitments': False,
+        'external_commitment_status': 'NONE_EXECUTED',
+    }
+
+
+def _execute_agent_team(
+    data,
+    snap,
+    base_fingerprint,
+    knowledge_results=None,
+    retrieval_mode=None,
+    prior_turns_used=None,
+):
+    from .agent_team import run_agent_team
+    from .summaries import summary
+
+    docs = knowledge_results or []
+
+    result = run_agent_team(
+        message=data.message,
+        snapshot=snap,
+        workflow=data.workflow,
+    )
+
+    events = result.get('events', [])
+    completed_events = [e for e in events if e.get('status') == 'COMPLETED']
+    failed_events = [e for e in events if e.get('status') != 'COMPLETED']
+
+    agent_outputs = result.get('agent_outputs', {})
+    agents_completed = sum(1 for v in agent_outputs.values() if v.get('status') == 'COMPLETED')
+    agents_partial = sum(1 for v in agent_outputs.values() if v.get('status') == 'PARTIAL')
+    agents_failed = sum(1 for v in agent_outputs.values() if v.get('status') == 'FAILED')
+
+    execution_status = result.get('execution_status')
+    if execution_status not in ('COMPLETED', 'PARTIAL', 'FAILED'):
+        if not completed_events and failed_events:
+            execution_status = 'FAILED'
+        elif failed_events or agents_partial or agents_failed:
+            execution_status = 'PARTIAL'
+        elif completed_events:
+            execution_status = 'COMPLETED'
+        else:
+            execution_status = 'FAILED'
+
+    # Never report failed or unavailable tools in selected_tools or summary counts.
+    selected_tools = list(dict.fromkeys(e['tool'] for e in completed_events))
+    failed_tools = list(dict.fromkeys(e['tool'] for e in failed_events))
+    trace_ids = result.get('trace_ids') or [e['trace_id'] for e in events if e.get('trace_id')]
+
+    localized = summary(
+        data.locale,
+        completed_events,
+        docs,
+    )
+
+    selection_mode = result.get('selection_mode', 'explicit_workflow')
+
+    result.update({
+        'mode': result.get('mode', 'multi_agent_langgraph'),
+        'workflow': data.workflow,
+        'selection_mode': selection_mode,
+        'execution_status': execution_status,
+        'selected_tools': selected_tools,
+        'failed_tools': failed_tools,
+        'trace_ids': trace_ids,
+        'snapshot_fingerprint': base_fingerprint,
+        'external_commitments': False,
+        'external_commitment_status': 'NONE_EXECUTED',
+        'locale_requested': data.locale,
+        'localized_summary_available': not localized['fallback'],
+        'localized_summary': localized,
+        'summary': {
+            'status': execution_status,
+            'agents_completed': agents_completed,
+            'agents_partial': agents_partial,
+            'agents_failed': agents_failed,
+            'tools_completed': len(completed_events),
+            'tools_failed': len(failed_events),
+            'workflow': data.workflow,
+            'evidence_count': len(docs),
+        },
+        'request_interpretation': selection_mode,
+    })
+
+    if knowledge_results is not None:
+        result.update({
+            'delegation_decisions': [],
+            'knowledge_evidence': docs,
+            'retrieval_mode': retrieval_mode,
+            'knowledge_retrieved_before_selection': True,
+            'prior_turns_used': prior_turns_used or 0,
+        })
+
+    return result, execution_status
+
+
+@app.post(P + '/agent-team')
+def agent_team(
+    data: CopilotInput,
+    ctx=Depends(org_context, scope="function"),
+    s=Depends(db, scope="function"),
+):
+    if data.locale not in LOCALES:
+        error(422, 'Unsupported locale')
+
+    oid = ctx[1].org_id
+
+    lock_org(s, oid)
+
+    owned(s, Order, data.order_id, oid)
+
+    # Obtain a tenant-scoped business snapshot.
+    snap = tool_snapshot(s, oid, data.order_id)
+    base_fingerprint = fingerprint(snapshot(s, oid, data.order_id))
+
+    try:
+        result, run_status = _execute_agent_team(
+            data=data,
+            snap=snap,
+            base_fingerprint=base_fingerprint,
+        )
+    except Exception as exc:
+        result = _failed_team_result(
+            data.workflow,
+            type(exc).__name__,
+            'Agent workflow could not complete.',
+        )
+        run_status = 'FAILED'
+
+    run = AgentRun(
+        org_id=oid,
+        order_id=data.order_id,
+        user_id=ctx[0].id,
+        request=data.message,
+        locale=data.locale,
+        status=run_status,
+        result=result,
+    )
+
+    s.add(run)
+    s.flush()
+
+    audit(
+        s,
+        ctx,
+        'agent.team_run',
+        {
+            'run_id': run.id,
+            'status': run.status,
+        },
+    )
+
+    return output(run)
+
+
+@app.post(P + '/copilot')
+def copilot(
+    data: CopilotInput,
+    ctx=Depends(org_context, scope="function"),
+    s=Depends(db, scope="function"),
+):
+    return analyze(data, ctx, s, [])
+
+
+def analyze(data, ctx, s, history):
+    if data.locale not in LOCALES:
+        error(422, 'Unsupported locale')
+    oid = ctx[1].org_id
+    lock_org(s, oid)
+    owned(s, Order, data.order_id, oid)
+    snap = tool_snapshot(s, oid, data.order_id)
+    base_fingerprint = fingerprint(snapshot(s, oid, data.order_id))
+
+    from .knowledge import search, SearchInput
+    if model_enabled() and embedding_model() and engine.dialect.name == 'postgresql':
+        from fastapi import HTTPException
+        try:
+            evidence = search(SearchInput(query=data.message, hybrid=True), ctx, s)
+            retrieval_mode = 'hybrid'
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            evidence = search(SearchInput(query=data.message, semantic=False), ctx, s)
+            retrieval_mode = 'lexical_fallback'
+    else:
+        evidence = search(SearchInput(query=data.message, semantic=False), ctx, s)
+        retrieval_mode = 'lexical'
+
+    run = AgentRun(
+        org_id=oid,
+        order_id=data.order_id,
+        user_id=ctx[0].id,
+        request=data.message,
+        locale=data.locale,
+        status='FAILED',
+        result={},
+    )
+
+    try:
+        result, run_status = _execute_agent_team(
+            data=data,
+            snap=snap,
+            base_fingerprint=base_fingerprint,
+            knowledge_results=evidence['results'],
+            retrieval_mode=retrieval_mode,
+            prior_turns_used=len(history),
+        )
+        run.status = run_status
+        run.result = result
+    except Exception as exc:
+        # Never return internal exception text or sensitive data.
+        run.status = 'FAILED'
+        run.result = _failed_team_result(
+            data.workflow,
+            type(exc).__name__,
+            'Workflow could not complete. No operational action executed.',
+        )
+
+    s.add(run)
+    s.flush()
+    audit(s, ctx, 'agent.run', {'run_id': run.id, 'status': run.status})
+    return output(run)
 def simulate_events(snap):
  import simpy
  plan=optimize(snap);env=simpy.Environment();events=[]
@@ -191,22 +379,59 @@ def network(s,oid,order_id=None):
     for order in orders:
         graph.add_node(order.id,kind='order',label=order.customer,quantity=order.quantity,status=order.status)
         graph.add_edge(order.product_id,order.id,kind='requested product',quantity=order.quantity)
-    for st in records(Stock,Stock.product_id.in_(product_ids)):
-        w=owned(s,Warehouse,st.warehouse_id,oid)
+    stocks=records(Stock,Stock.product_id.in_(product_ids)) if product_ids else []
+    offers=records(Offer,Offer.product_id.in_(product_ids)) if product_ids else []
+    order_ids=[x.id for x in orders]
+    shipments=records(Shipment,Shipment.order_id.in_(order_ids)) if order_ids else []
+    warehouse_ids={st.warehouse_id for st in stocks}
+    supplier_ids={offer.supplier_id for offer in offers}
+    warehouses={w.id:w for w in s.scalars(select(Warehouse).where(Warehouse.org_id==oid,Warehouse.id.in_(warehouse_ids)))} if warehouse_ids else {}
+    suppliers={sup.id:sup for sup in s.scalars(select(Supplier).where(Supplier.org_id==oid,Supplier.id.in_(supplier_ids)))} if supplier_ids else {}
+    for st in stocks:
+        w=warehouses.get(st.warehouse_id)
+        if not w:error(404,'Record not found')
         graph.add_node(w.id,kind='warehouse',label=w.name)
         graph.add_edge(w.id,st.product_id,kind='recorded stock',available=st.quantity-st.reserved,reserved=st.reserved)
-    for offer in records(Offer,Offer.product_id.in_(product_ids)):
-        sup=owned(s,Supplier,offer.supplier_id,oid)
+    for offer in offers:
+        sup=suppliers.get(offer.supplier_id)
+        if not sup:error(404,'Record not found')
         graph.add_node(sup.id,kind='supplier',label=sup.name,active=sup.active)
         graph.add_edge(sup.id,offer.product_id,kind='recorded quotation',capacity=offer.capacity,lead_days=offer.lead_days,price_paise=offer.price_paise)
-    order_ids=[x.id for x in orders]
-    for shipment in records(Shipment,Shipment.order_id.in_(order_ids)):
+    schedules_by_shipment={}
+    provider_map={}
+    if shipments:
+        shipment_ids=[sh.id for sh in shipments]
+        sched_pairs=s.execute(select(ShipmentSchedule,BusinessOperation).join(BusinessOperation,(BusinessOperation.id==ShipmentSchedule.operation_id)&(BusinessOperation.org_id==oid)).where(ShipmentSchedule.org_id==oid,ShipmentSchedule.shipment_id.in_(shipment_ids),BusinessOperation.status=='EXECUTED')).all()
+        grouped={}
+        for row,op in sched_pairs:
+            grouped.setdefault(row.shipment_id,[]).append((row,op))
+        provider_ids=set()
+        for sid,pairs in grouped.items():
+            rec={row.id:(row,op) for row,op in pairs}
+            superseded=set()
+            for row,op in pairs:
+                previous=op.payload.get('preview',{}).get('previous_schedule_id')
+                if previous:
+                    if previous not in rec or previous in superseded or previous==row.id:error(409,'Shipment schedule lineage inconsistent')
+                    superseded.add(previous)
+            heads=[row for row,op in pairs if row.id not in superseded]
+            if len(heads)!=1:error(409,'Shipment schedule lineage requires review')
+            seen=set();cursor=heads[0].id
+            while cursor:
+                if cursor in seen:error(409,'Shipment schedule cycle')
+                seen.add(cursor);cursor=rec[cursor][1].payload.get('preview',{}).get('previous_schedule_id')
+            if seen!=set(rec):error(409,'Disconnected shipment schedule history')
+            schedules_by_shipment[sid]=heads[0]
+            provider_ids.add(heads[0].provider_id)
+        if provider_ids:
+            provider_map={p.id:p for p in s.scalars(select(TransportProvider).where(TransportProvider.org_id==oid,TransportProvider.id.in_(provider_ids)))}
+    for shipment in shipments:
         graph.add_node(shipment.id,kind='shipment',label='Shipment '+shipment.id[:8],status=shipment.status,quantity=shipment.quantity)
         graph.add_edge(shipment.order_id,shipment.id,kind='recorded shipment')
-        from .logistics import active_schedule
-        schedule=active_schedule(s,oid,shipment.id)
+        schedule=schedules_by_shipment.get(shipment.id)
         if schedule:
-            provider=owned(s,TransportProvider,schedule.provider_id,oid)
+            provider=provider_map.get(schedule.provider_id)
+            if not provider:error(404,'Record not found')
             graph.add_node(provider.id,kind='carrier',label=provider.name)
             graph.add_edge(shipment.id,provider.id,kind='recorded internal schedule',arrival_days=schedule.arrival_days,cost_paise=schedule.cost_paise)
     return {'nodes':[{'id':i,**a} for i,a in graph.nodes(data=True)],'edges':[{'source':a,'target':b,**d} for a,b,d in graph.edges(data=True)],'scope':'Recorded organization network' if not order_id else 'Recorded selected-order network','live_tracking':False}

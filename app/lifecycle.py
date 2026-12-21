@@ -77,12 +77,27 @@ def quote_terms(offer):
 @app.get(P+'/quotation-register')
 def quotation_register(ctx=Depends(org_context,scope="function"),s=Depends(db,scope="function")):
     oid=ctx[1].org_id
+    quotes=s.scalars(select(QuoteRequest).where(QuoteRequest.org_id==oid).order_by(QuoteRequest.created_at.desc(),QuoteRequest.id).limit(200)).all()
+    if not quotes:return []
+    supplier_ids={q.supplier_id for q in quotes}
+    product_ids={q.product_id for q in quotes}
+    quote_ids={q.id for q in quotes}
+    suppliers={sup.id:sup for sup in s.scalars(select(Supplier).where(Supplier.org_id==oid,Supplier.id.in_(supplier_ids)))}
+    products={p.id:p for p in s.scalars(select(Product).where(Product.org_id==oid,Product.id.in_(product_ids)))}
+    responses={}
+    selections={}
+    for row in s.scalars(select(Audit).where(Audit.org_id==oid,Audit.action.in_(['quotation.response_recorded','quotation.selected']),Audit.detail['quote_id'].as_string().in_(quote_ids)).order_by(Audit.at.asc(),Audit.id.asc())):
+        qid=row.detail.get('quote_id')
+        if row.action=='quotation.response_recorded':responses[qid]=row.detail
+        else:selections[qid]=row.detail
     result=[]
-    for q in s.scalars(select(QuoteRequest).where(QuoteRequest.org_id==oid).order_by(QuoteRequest.created_at.desc(),QuoteRequest.id).limit(200)):
-        supplier=owned(s,Supplier,q.supplier_id,oid);product=owned(s,Product,q.product_id,oid)
-        response=quote_evidence(s,oid,q.id,'quotation.response_recorded')
-        selection=quote_evidence(s,oid,q.id,'quotation.selected')
-        result.append({**output(q),'supplier':supplier.name,'product':product.name,'response':response.detail if response else None,'purchase_operation_id':selection.detail['operation_id'] if selection else None})
+    for q in quotes:
+        supplier=suppliers.get(q.supplier_id)
+        product=products.get(q.product_id)
+        if not supplier or not product:error(404,'Record not found')
+        response=responses.get(q.id)
+        selection=selections.get(q.id)
+        result.append({**output(q),'supplier':supplier.name,'product':product.name,'response':response,'purchase_operation_id':selection['operation_id'] if selection else None})
     return result
 
 @app.post(P+'/quote-requests/{quote_id}/response')

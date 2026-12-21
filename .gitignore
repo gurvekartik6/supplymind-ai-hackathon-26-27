@@ -3,7 +3,8 @@
 *.sqlite
 __pycache__/
 .pytest_cache/
-.venv/
+venv/
+venv312/
 
 .env.*
 !.env.example

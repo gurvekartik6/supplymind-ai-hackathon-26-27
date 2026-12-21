@@ -182,6 +182,8 @@ def system_status(request:Request,ctx=Depends(org_context,scope="function"),s=De
     return {'database_pool':pool_metrics,'worker_heartbeat_age_seconds':worker_age,'worker_heartbeat_stale':worker_age>120 if worker_age is not None else None,'oldest_pending_event_at':oldest_pending,'email_provider':os.getenv('ACCOUNT_EMAIL_PROVIDER','smtp'),'identity_verification_required':os.getenv('REQUIRE_VERIFIED_EMAIL','false').lower()=='true','last_processed_event_at':last_event,'last_completed_tool_step_at':last_step,'database':engine.dialect.name,'worker':worker or {'state':'NOT_RUNNING_IN_THIS_PROCESS','last_tick':None},
         'jobs_by_status':counts(WorkflowJob,WorkflowJob.status),'events_by_status':counts(DomainEvent,DomainEvent.status),
         'smtp_configured':configured(),'local_model_configured':os.getenv('ENABLE_LOCAL_MODEL','false').lower()=='true' and bool(os.getenv('LOCAL_CHAT_MODEL')),
+        'hosted_ai_configured':os.getenv('ENABLE_HOSTED_AI','false').lower()=='true' and os.getenv('ALLOW_HOSTED_AI_DATA','false').lower()=='true' and bool(os.getenv('GEMINI_MODEL') if os.getenv('AI_PROVIDER','openai').lower()=='gemini' else os.getenv('HOSTED_LLM_MODEL')),
+        'ai_provider':os.getenv('AI_PROVIDER','openai').lower(),
         'native_mcp_configured':os.getenv('ENABLE_HOSTED_MCP','false').lower()=='true',
         'production_mode':False,'external_transactions_enabled':False,
         'scope':'Configuration flags do not establish provider connectivity; worker status is process-local.'}

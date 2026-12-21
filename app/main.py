@@ -54,13 +54,24 @@ async def lifespan(app):
 app=FastAPI(title='SupplyMind AI',version='0.1.0',lifespan=lifespan)
 STATIC=Path(__file__).parent/'static'
 app.mount('/static',StaticFiles(directory=STATIC),name='static')
+_HOME_CACHE:dict[str,tuple[tuple[int,int],str]]={}
 @app.api_route('/',methods=['GET','HEAD'],include_in_schema=False)
 def home():
  # Asset fingerprints prevent mixed old/new frontend bundles after deployment.
- html=(STATIC/'index.html').read_text(encoding='utf-8')
- for filename in ('app.js','style.css'):
-  fingerprint=hashlib.sha256((STATIC/filename).read_bytes()).hexdigest()[:16]
-  html=html.replace('/static/'+filename,'/static/'+filename+'?v='+fingerprint)
+ # Cache by file (mtime_ns, size) to avoid re-reading and hashing on every request.
+ index_path=STATIC/'index.html'
+ js_path=STATIC/'app.js'
+ css_path=STATIC/'style.css'
+ sig=tuple((p.stat().st_mtime_ns,p.stat().st_size) for p in (index_path,js_path,css_path))
+ cached=_HOME_CACHE.get('html')
+ if not cached or cached[0]!=sig:
+  html=index_path.read_text(encoding='utf-8')
+  for filename,fpath in (('app.js',js_path),('style.css',css_path)):
+   fp=hashlib.sha256(fpath.read_bytes()).hexdigest()[:16]
+   html=html.replace('/static/'+filename,'/static/'+filename+'?v='+fp)
+  _HOME_CACHE['html']=(sig,html)
+ else:
+  html=cached[1]
  return HTMLResponse(html,headers={'Cache-Control':'no-store'})
 @app.get('/api/v1/ui-version')
 def ui_version():
@@ -86,7 +97,7 @@ async def security(request,call_next):
  # Limit expensive business operations before entering the tenant transaction.
  if request.method=='POST' and request.url.path.startswith('/api/v1/organizations/'):
   route=request.url.path.split('/')[5:]
-  heavy=bool(route and route[0] in {'copilot','integrated-planning','integrated-plans','portfolio','digital-simulations','knowledge','tools','action-tools','conversations','workflow-jobs'})
+  heavy=bool(route and route[0] in {'copilot','agent-team','integrated-planning','integrated-plans','portfolio','digital-simulations','knowledge','tools','action-tools','conversations','workflow-jobs'})
   identity=request.cookies.get(COOKIE,'')
   if identity:
    try:
@@ -165,7 +176,9 @@ def login_cookie(s,u,response):
  token=secrets.token_urlsafe(32); s.add(LoginSession(token_hash=digest(token),user_id=u.id,expires=now()+TTL)); s.flush()
  response.set_cookie(COOKIE,token,max_age=TTL,httponly=True,secure=(PROD or HOSTED),samesite='strict',path='/')
 def user(request:Request,s=Depends(db,scope="function")):
- token=request.cookies.get(COOKIE,''); sess=s.get(LoginSession,digest(token))
+ token=request.cookies.get(COOKIE,'')
+ if not token: error(401,'Sign in required')
+ sess=s.get(LoginSession,digest(token))
  if not sess or sess.expires<=now(): error(401,'Sign in required')
  u=s.get(User,sess.user_id)
  if not u: error(401,'Sign in required')
@@ -493,18 +506,20 @@ from . import operations
 
 def tool_snapshot(s,oid,order_id):
  snap=snapshot(s,oid,order_id)
- snap['shipments']=[output(x) for x in rows(s,Shipment,oid) if x.order_id==order_id]
- snap['transport_providers']=[output(x) for x in rows(s,TransportProvider,oid)]
- snap['related_orders']=[output(x) for x in rows(s,Order,oid) if x.product_id==snap['order']['product_id']]
- snap['disruptions']=[output(x) for x in rows(s,Disruption,oid) if x.order_id==order_id]
- snap['simulations']=[output(x) for x in rows(s,SimulationRecord,oid) if x.order_id==order_id][-20:]
- snap['demo']=s.get(Organization,oid).demo
- rule=s.scalar(select(BusinessRule).where(BusinessRule.org_id==oid,BusinessRule.product_id==snap['order']['product_id']))
- snap['business_rule']=output(rule) if rule else None
+ product_id=snap['order']['product_id']
+ supplier_ids={o['supplier_id'] for o in snap['offers']}
  offer_ids=[o['id'] for o in snap['offers']]
- snap['supplier_performance']=[output(x) for x in rows(s,SupplierPerformance,oid) if x.supplier_id in {o['supplier_id'] for o in snap['offers']}]
- snap['route_matrices']=[output(x) for x in rows(s,RouteMatrix,oid)][-10:]
- snap['supplier_purchase_history']=[output(p) for p in s.scalars(select(Purchase).where(Purchase.org_id==oid,Purchase.offer_id.in_(offer_ids)).order_by(Purchase.id)).all()]
+ snap['shipments']=[output(x) for x in s.scalars(select(Shipment).where(Shipment.org_id==oid,Shipment.order_id==order_id).order_by(Shipment.id))]
+ snap['transport_providers']=[output(x) for x in rows(s,TransportProvider,oid)]
+ snap['related_orders']=[output(x) for x in s.scalars(select(Order).where(Order.org_id==oid,Order.product_id==product_id).order_by(Order.id))]
+ snap['disruptions']=[output(x) for x in s.scalars(select(Disruption).where(Disruption.org_id==oid,Disruption.order_id==order_id).order_by(Disruption.id))]
+ snap['simulations']=[output(x) for x in reversed(list(s.scalars(select(SimulationRecord).where(SimulationRecord.org_id==oid,SimulationRecord.order_id==order_id).order_by(SimulationRecord.created_at.desc(),SimulationRecord.id.desc()).limit(20))))]
+ snap['demo']=s.get(Organization,oid).demo
+ rule=s.scalar(select(BusinessRule).where(BusinessRule.org_id==oid,BusinessRule.product_id==product_id))
+ snap['business_rule']=output(rule) if rule else None
+ snap['supplier_performance']=[output(x) for x in s.scalars(select(SupplierPerformance).where(SupplierPerformance.org_id==oid,SupplierPerformance.supplier_id.in_(supplier_ids)).order_by(SupplierPerformance.id))] if supplier_ids else []
+ snap['route_matrices']=[output(x) for x in reversed(list(s.scalars(select(RouteMatrix).where(RouteMatrix.org_id==oid).order_by(RouteMatrix.created_at.desc(),RouteMatrix.id.desc()).limit(10))))]
+ snap['supplier_purchase_history']=[output(p) for p in s.scalars(select(Purchase).where(Purchase.org_id==oid,Purchase.offer_id.in_(offer_ids)).order_by(Purchase.id)).all()] if offer_ids else []
  return snap
 from . import intelligence
 

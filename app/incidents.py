@@ -21,10 +21,25 @@ def state(s,oid,did):
 @app.get(P+'/disruption-register')
 def register(ctx=Depends(org_context,scope="function"),s=Depends(db,scope="function")):
     oid=ctx[1].org_id
+    disruptions=s.scalars(select(Disruption).where(Disruption.org_id==oid).order_by(Disruption.id)).all()
+    if not disruptions:return []
+    order_ids={d.order_id for d in disruptions}
+    orders={o.id:o for o in s.scalars(select(Order).where(Order.org_id==oid,Order.id.in_(order_ids)))}
+    incident_ids={d.id for d in disruptions}
+    latest_decisions={}
+    for row in s.scalars(select(Audit).where(Audit.org_id==oid,Audit.action=='disruption.decision',Audit.detail['incident_id'].as_string().in_(incident_ids)).order_by(Audit.detail['revision'].as_integer())):
+        did=row.detail.get('incident_id')
+        if did:latest_decisions[did]=row.detail
+    assignee_ids={st.get('assignee_id') for st in latest_decisions.values() if st.get('assignee_id')}
+    members={m.user_id:m for m in s.scalars(select(Membership).where(Membership.org_id==oid,Membership.user_id.in_(assignee_ids)))} if assignee_ids else {}
+    users={u.id:u for u in s.scalars(select(User).where(User.id.in_(members.keys())))} if members else {}
     result=[]
-    for d in s.scalars(select(Disruption).where(Disruption.org_id==oid).order_by(Disruption.id)):
-        order=owned(s,Order,d.order_id,oid);st=state(s,oid,d.id);member=s.scalar(select(Membership).where(Membership.org_id==oid,Membership.user_id==st.get('assignee_id')))
-        actor=s.get(User,member.user_id) if member else None
+    for d in disruptions:
+        order=orders.get(d.order_id)
+        if not order:error(404,'Record not found')
+        st=latest_decisions.get(d.id,{'revision':0,'assignee_id':None,'escalated':False})
+        member=members.get(st.get('assignee_id'))
+        actor=users.get(member.user_id) if member else None
         result.append({**output(d),'customer':order.customer,'order_status':order.status,'assignee':actor.name if actor else None,'assignment_active':bool(member and member.role in TRIAGE),'decision':st})
     return result
 

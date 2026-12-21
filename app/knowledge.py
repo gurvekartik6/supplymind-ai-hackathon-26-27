@@ -111,12 +111,15 @@ class ReindexInput(Schema):
 def document_register(ctx=Depends(org_context,scope="function"),s=Depends(db,scope="function")):
     oid=ctx[1].org_id
     documents=s.scalars(select(KnowledgeDocument).where(KnowledgeDocument.org_id==oid).order_by(KnowledgeDocument.created_at.desc(),KnowledgeDocument.id).limit(200)).all()
-    result=[]
-    for d in documents:
-        chunks=s.scalars(select(KnowledgeChunk).where(KnowledgeChunk.org_id==oid,KnowledgeChunk.document_id==d.id).order_by(KnowledgeChunk.sequence)).all()
-        models=sorted({c.embedding_model for c in chunks if c.embedding_model})
-        result.append({**output(d),'chunk_count':len(chunks),'indexed_chunks':sum(c.embedding_model is not None and c.embedding is not None for c in chunks),'embedding_models':models})
-    return result
+    if not documents:return []
+    doc_ids=[d.id for d in documents]
+    stats={did:{'chunk_count':0,'indexed_chunks':0,'models':set()} for did in doc_ids}
+    for did,emb_model,has_emb in s.execute(select(KnowledgeChunk.document_id,KnowledgeChunk.embedding_model,KnowledgeChunk.embedding.is_not(None)).where(KnowledgeChunk.org_id==oid,KnowledgeChunk.document_id.in_(doc_ids))):
+        entry=stats[did]
+        entry['chunk_count']+=1
+        if emb_model is not None and has_emb:entry['indexed_chunks']+=1
+        if emb_model:entry['models'].add(emb_model)
+    return [{**output(d),'chunk_count':stats[d.id]['chunk_count'],'indexed_chunks':stats[d.id]['indexed_chunks'],'embedding_models':sorted(stats[d.id]['models'])} for d in documents]
 
 @app.post(P+'/knowledge/documents/{document_id}/reindex')
 def reindex(document_id:str,data:ReindexInput,ctx=Depends(org_context,scope="function"),s=Depends(db,scope="function")):

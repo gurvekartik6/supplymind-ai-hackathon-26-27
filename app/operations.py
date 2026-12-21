@@ -205,10 +205,35 @@ MODELS.update({'operations':BusinessOperation,'stock_movements':StockMovement,'t
 @app.get(P+'/standalone-purchases')
 def standalone_purchases(ctx=Depends(org_context,scope="function"),s=Depends(db,scope="function")):
     oid=ctx[1].org_id
+    ops=s.scalars(select(BusinessOperation).where(BusinessOperation.org_id==oid,BusinessOperation.kind=='PROCUREMENT_DRAFT').order_by(BusinessOperation.created_at.desc(),BusinessOperation.id).limit(200)).all()
+    if not ops:return []
+    offer_ids={op.payload['action']['offer_id'] for op in ops}
+    offers={o.id:o for o in s.scalars(select(Offer).where(Offer.org_id==oid,Offer.id.in_(offer_ids)))}
+    supplier_ids={o.supplier_id for o in offers.values()}
+    product_ids={o.product_id for o in offers.values()}
+    suppliers={sup.id:sup for sup in s.scalars(select(Supplier).where(Supplier.org_id==oid,Supplier.id.in_(supplier_ids)))} if supplier_ids else {}
+    products={p.id:p for p in s.scalars(select(Product).where(Product.org_id==oid,Product.id.in_(product_ids)))} if product_ids else {}
+    has_executed=any(op.status=='EXECUTED' for op in ops)
+    receipts_by_op={}
+    cancels_by_op={}
+    if has_executed:
+        for r in s.scalars(select(BusinessOperation).where(BusinessOperation.org_id==oid,BusinessOperation.kind.in_(['STANDALONE_RECEIPT','PURCHASE_CANCELLATION']),BusinessOperation.status=='EXECUTED')):
+            pid=r.payload['action']['purchase_operation_id']
+            if r.kind=='STANDALONE_RECEIPT':receipts_by_op.setdefault(pid,[]).append(r)
+            else:cancels_by_op.setdefault(pid,[]).append(r)
     result=[]
-    for op in s.scalars(select(BusinessOperation).where(BusinessOperation.org_id==oid,BusinessOperation.kind=='PROCUREMENT_DRAFT').order_by(BusinessOperation.created_at.desc(),BusinessOperation.id).limit(200)):
-        offer=owned(s,Offer,op.payload['action']['offer_id'],oid)
-        supplier=owned(s,Supplier,offer.supplier_id,oid);product=owned(s,Product,offer.product_id,oid)
-        balance=standalone_balance(s,oid,op) if op.status=='EXECUTED' else None
+    for op in ops:
+        offer=offers.get(op.payload['action']['offer_id'])
+        if not offer:error(404,'Record not found')
+        supplier=suppliers.get(offer.supplier_id);product=products.get(offer.product_id)
+        if not supplier or not product:error(404,'Record not found')
+        balance=None
+        if op.status=='EXECUTED':
+            if not op.result:error(409,'Executed purchase commitment required')
+            received=sum(r.payload['action']['quantity'] for r in receipts_by_op.get(op.id,[]))
+            cancelled=sum(r.result['cancelled_units'] for r in cancels_by_op.get(op.id,[]))
+            remaining=op.result['quantity']-received-cancelled
+            if remaining<0:error(409,'Purchase ledger inconsistent')
+            balance={'received_units':received,'cancelled_units':cancelled,'remaining_units':remaining}
         result.append({'id':op.id,'supplier':supplier.name,'product':product.name,'product_id':product.id,'status':('CANCELLED' if balance['cancelled_units'] and not balance['received_units'] else 'PARTIALLY_RECEIVED_CLOSED' if balance['cancelled_units'] else 'RECEIVED' if balance['remaining_units']==0 else 'PARTIALLY_RECEIVED' if balance['received_units'] else 'COMMITTED') if balance else op.status,'quantity':op.payload['action']['quantity'],'cost_paise':op.payload['preview']['cost_paise'],'received_units':balance['received_units'] if balance else 0,'cancelled_units':balance['cancelled_units'] if balance else 0,'remaining_units':balance['remaining_units'] if balance else None,'external_commitments':False})
     return result
