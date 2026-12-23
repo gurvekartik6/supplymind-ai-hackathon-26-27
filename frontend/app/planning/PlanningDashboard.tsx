@@ -22,13 +22,14 @@ import {
   getRiskAndValidationData,
   getRunResult,
 } from "./selectors";
-import type {
-  AgentCardData,
-  AgentEvent,
-  ExecutionStatus,
-  RecommendationItem,
-  RiskItem,
-  ValidationItem,
+import {
+  AGENT_KEYS,
+  type AgentCardData,
+  type AgentEvent,
+  type ExecutionStatus,
+  type RecommendationItem,
+  type RiskItem,
+  type ValidationItem,
 } from "./types";
 
 function StatusBadge({ status, label }: { status: ExecutionStatus | "PASS" | "WARN" | "FAIL" | "INFO"; label?: string }) {
@@ -194,60 +195,66 @@ function ExecutiveSummaryCard({
         )}
       </div>
 
-      {exec.narrative && <p className="pm-narrative">{exec.narrative}</p>}
-
-      <div className="pm-summary-grid">
-        <div className="pm-summary-block">
-          <h4>Business problem</h4>
-          <p>{exec.businessProblem}</p>
-        </div>
-
-        <div className="pm-summary-block">
-          <h4>Current inventory situation</h4>
-          <p>{exec.inventorySituation ?? "Inventory tools were not executed in this workflow."}</p>
-        </div>
-
-        <div className="pm-summary-block">
-          <h4>Demand &amp; stock shortage</h4>
-          <p>{exec.demandAndShortage ?? "Demand and shortage metrics were not produced in this workflow."}</p>
-        </div>
-
-        <div className="pm-summary-block">
-          <h4>Main planning outcome</h4>
-          <p>{exec.mainOutcome ?? "No optimization candidate was calculated in this workflow."}</p>
-        </div>
-
-        {exec.constraints.length > 0 && (
-          <div className="pm-summary-block pm-field-full">
-            <h4>Important constraints</h4>
-            <ul>
-              {exec.constraints.map((line, i) => (
-                <li key={i}>{line}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
-
-      <div className="pm-approval-banner" role="note">
+      <div className="pm-exec-split">
         <div>
-          <strong>Approval requirement</strong>
-          <span>{exec.approvalRequirement}</span>
-        </div>
-        {approvalAction && <div>{approvalAction}</div>}
-      </div>
+          {exec.narrative && <p className="pm-narrative">{exec.narrative}</p>}
 
-      {showLocalized && localized && (
-        <div className="pm-localized-box" lang={String(localized.language)}>
-          <strong>Localized summary ({String(localized.language).toUpperCase()})</strong>
-          <p style={{ margin: "4px 0 0" }}>{safeText(localized.text)}</p>
-          {Boolean(localized.fallback) && (
-            <p className="pm-card-subtitle">
-              Requested language is not yet translated; English summary shown.
-            </p>
+          <div className="pm-summary-grid">
+            <div className="pm-summary-block">
+              <h4>Business problem</h4>
+              <p>{exec.businessProblem}</p>
+            </div>
+
+            <div className="pm-summary-block">
+              <h4>Current inventory situation</h4>
+              <p>{exec.inventorySituation ?? "Inventory tools were not executed in this workflow."}</p>
+            </div>
+
+            <div className="pm-summary-block">
+              <h4>Demand &amp; stock shortage</h4>
+              <p>{exec.demandAndShortage ?? "Demand and shortage metrics were not produced in this workflow."}</p>
+            </div>
+
+            <div className="pm-summary-block">
+              <h4>Main planning outcome</h4>
+              <p>{exec.mainOutcome ?? "No optimization candidate was calculated in this workflow."}</p>
+            </div>
+
+            {exec.constraints.length > 0 && (
+              <div className="pm-summary-block pm-field-full">
+                <h4>Important constraints</h4>
+                <ul>
+                  {exec.constraints.map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <div className="pm-approval-banner" role="note">
+            <div>
+              <strong>Approval requirement</strong>
+              <span>{exec.approvalRequirement}</span>
+            </div>
+            {approvalAction && <div>{approvalAction}</div>}
+          </div>
+
+          {showLocalized && localized && (
+            <div className="pm-localized-box" lang={String(localized.language)}>
+              <strong>Localized summary ({String(localized.language).toUpperCase()})</strong>
+              <p style={{ margin: "4px 0 0" }}>{safeText(localized.text)}</p>
+              {Boolean(localized.fallback) && (
+                <p className="pm-card-subtitle">
+                  Requested language is not yet translated; English summary shown.
+                </p>
+              )}
+            </div>
           )}
         </div>
-      )}
+      </div>
     </section>
   );
 }
@@ -269,6 +276,9 @@ function AgentCard({
         ? "Deterministic summary"
         : null;
 
+  const agentIdx = AGENT_KEYS.indexOf(agent.key);
+  const agentCode = `AG-${String(agentIdx >= 0 ? agentIdx + 1 : 0).padStart(2, "0")}`;
+
   return (
     <article className="pm-agent-card">
       <button
@@ -279,6 +289,7 @@ function AgentCard({
       >
         <div className="pm-agent-title-group">
           <div className="pm-agent-title-row">
+            <span className="pm-agent-code">{agentCode}</span>
             <span className="pm-agent-name">{agent.displayName}</span>
             <StatusBadge status={agent.status} />
             {reasoningBadge && (
@@ -642,7 +653,7 @@ function RiskValidationSection({ run }: { run: UnknownRecord }) {
 
       <div className="pm-two-col">
         <div>
-          <h3 style={{ fontSize: 13, margin: "0 0 8px", textTransform: "uppercase", color: "var(--muted)" }}>
+          <h3 className="pm-subhead">
             Identified risks
           </h3>
           {risks.length > 0 ? (
@@ -653,7 +664,7 @@ function RiskValidationSection({ run }: { run: UnknownRecord }) {
         </div>
 
         <div>
-          <h3 style={{ fontSize: 13, margin: "0 0 8px", textTransform: "uppercase", color: "var(--muted)" }}>
+          <h3 className="pm-subhead">
             Validation &amp; governance
           </h3>
           {validations.length > 0 ? (
@@ -715,7 +726,7 @@ function OptimizationComparisonTable({ run }: { run: UnknownRecord }) {
                   <td>
                     <strong>{row.scope}</strong>
                     {row.notes && (
-                      <div className="pm-card-subtitle" style={{ fontSize: 11.5 }}>
+                      <div className="pm-card-subtitle">
                         {row.notes}
                       </div>
                     )}
@@ -844,7 +855,11 @@ function TechnicalEvidenceSection({ run }: { run: UnknownRecord }) {
                   className="pm-btn-ghost"
                   style={
                     statusFilter === f
-                      ? { background: "#e2f1ee", borderColor: "#08766c", color: "#075f57" }
+                      ? {
+                          background: "var(--ie-cobalt-soft, #e8edfc)",
+                          borderColor: "var(--ie-cobalt, #3157d5)",
+                          color: "var(--ie-cobalt-hover, #2341a8)",
+                        }
                       : undefined
                   }
                   onClick={() => setStatusFilter(f)}
@@ -924,7 +939,7 @@ function TechnicalEvidenceSection({ run }: { run: UnknownRecord }) {
                       <td>{e.error_type ?? "—"}</td>
                       <td>
                         <details>
-                          <summary style={{ fontSize: 12, color: "var(--accent)" }}>
+                          <summary className="pm-inspect-summary">
                             Inspect
                           </summary>
                           <pre className="pm-json-pre">

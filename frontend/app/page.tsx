@@ -9,6 +9,20 @@ import {
 import { locales, t, translated, localeStatus, ui } from "./locales";
 import { PlanningAssistantDashboard } from "./planning/PlanningDashboard";
 import { PlanningForm } from "./planning/PlanningForm";
+import {
+  ApplicationHeader,
+  PrimaryNavigation,
+  SubNavBar,
+} from "./components/AppShell";
+import {
+  EmptyState,
+  EvidenceViewer,
+  LoadingState,
+  MetricTile,
+  PageHeading,
+  StatusIndicator,
+} from "./components/ui";
+import { OperationalRecordTotals } from "./components/OperationalRecordTotals";
 type Row = Record<string, unknown>;
 type Org = { id: string; name: string; role: string };
 type Me = { id: string; name: string; organizations: Org[] };
@@ -524,7 +538,7 @@ function Table({
   const shown = serverPaged
     ? filtered
     : filtered.slice(Math.min(p, max) * 25, Math.min(p, max) * 25 + 25);
-  if (!rows.length) return <p className="empty-state">No records yet.</p>;
+  if (!rows.length) return <EmptyState message="No records yet." />;
   const allKeys = Object.keys(rows[0]).filter(
     (k) => k !== "org_id" && k !== "token_hash",
   );
@@ -539,10 +553,13 @@ function Table({
       : preferred.length
         ? preferred
         : allKeys.filter((k) => k !== "id").slice(0, 5);
+  const numericCol = (k: string) =>
+    k.endsWith("_paise") ||
+    rows.some((r) => typeof r[k] === "number");
   return (
     <>
       {!serverPaged && (
-        <div className="actions">
+        <div className="ie-table-toolbar">
           <input
             aria-label="Search records"
             placeholder="Search loaded records"
@@ -552,18 +569,27 @@ function Table({
               setP(0);
             }}
           />
-          <button
-            disabled={p === 0}
-            onClick={() => setP((v) => Math.max(0, v - 1))}
-          >
-            Previous
-          </button>
-          <span>
-            {Math.min(p, max) + 1}/{max + 1} · {filtered.length} records
-          </span>
-          <button disabled={p >= max} onClick={() => setP((v) => v + 1)}>
-            Next
-          </button>
+          <div className="ie-table-pager">
+            <button
+              type="button"
+              className="secondary ie-btn-compact"
+              disabled={p === 0}
+              onClick={() => setP((v) => Math.max(0, v - 1))}
+            >
+              Previous
+            </button>
+            <span className="ie-table-count">
+              {Math.min(p, max) + 1}/{max + 1} · {filtered.length} records
+            </span>
+            <button
+              type="button"
+              className="secondary ie-btn-compact"
+              disabled={p >= max}
+              onClick={() => setP((v) => v + 1)}
+            >
+              Next
+            </button>
+          </div>
         </div>
       )}
       <div className="table">
@@ -571,7 +597,9 @@ function Table({
           <thead>
             <tr>
               {keys.map((k) => (
-                <th key={k}>{human(k)}</th>
+                <th key={k} className={numericCol(k) ? "ie-num" : undefined}>
+                  {human(k)}
+                </th>
               ))}
               <th>Details</th>
             </tr>
@@ -580,18 +608,20 @@ function Table({
             {shown.map((r, i) => (
               <tr key={String(r.id ?? i)}>
                 {keys.map((k) => (
-                  <td key={k}>
+                  <td key={k} className={numericCol(k) ? "ie-num" : undefined}>
                     {k.endsWith("_paise")
                       ? rupees(r[k])
                       : typeof r[k] === "boolean"
                         ? r[k]
                           ? "Yes"
                           : "No"
-                        : k === "status" || k === "kind"
-                          ? human(text(r[k]).toLowerCase())
-                          : typeof r[k] === "object" && r[k] !== null
-                            ? "See details"
-                            : text(r[k])}
+                        : k === "status"
+                          ? <StatusIndicator label={human(text(r[k]).toLowerCase())} />
+                          : k === "kind"
+                            ? human(text(r[k]).toLowerCase())
+                            : typeof r[k] === "object" && r[k] !== null
+                              ? "See details"
+                              : text(r[k])}
                   </td>
                 ))}
                 <td>
@@ -1297,12 +1327,7 @@ function KnowledgePdfUpload({
   );
 }
 function Evidence({ data }: { data: unknown }) {
-  return (
-    <details className="evidence">
-      <summary>View details</summary>
-      <pre>{JSON.stringify(data, null, 2)}</pre>
-    </details>
-  );
+  return <EvidenceViewer data={data} label="View details" />;
 }
 const opts = (rows: Row[], label = "name") =>
   rows.map((r) => ({ value: String(r.id), label: text(r[label] ?? r.id) }));
@@ -1765,8 +1790,17 @@ export default function Home() {
       args.active_only = args.active_only === "true";
     return args;
   };
-  const action = (label: string, path: string, data: unknown = {}) => (
-    <button disabled={busy} onClick={() => void mutate(path, data)}>
+  const action = (
+    label: string,
+    path: string,
+    data: unknown = {},
+    className?: string,
+  ) => (
+    <button
+      className={className}
+      disabled={busy}
+      onClick={() => void mutate(path, data)}
+    >
       {label}
     </button>
   );
@@ -1803,30 +1837,110 @@ export default function Home() {
     const orders = Array.isArray(dashboard?.orders_to_review)
       ? (dashboard.orders_to_review as Row[])
       : [];
+    const hasBudget =
+      dashboard?.budget_paise != null && dashboard?.committed_paise != null;
+    const totalBudget = hasBudget ? Number(dashboard.budget_paise) : 0;
+    const committedBudget = hasBudget ? Number(dashboard.committed_paise) : 0;
+    const availableBudget = totalBudget - committedBudget;
+    const committedPct =
+      totalBudget > 0
+        ? Math.min(100, Math.max(0, (committedBudget / totalBudget) * 100))
+        : 0;
+    const visibleStepsCount = workflowSteps.filter(([k]) => allowed(k)).length;
     body = (
       <>
-        <p className="page-description">
-          Track order fulfillment, available stock, exceptions and approvals
-          across your organization.
-        </p>
-        <div className="metric-grid overview-metrics">
+        <div className="ie-kpi-strip">
           {metricDefs.map(([k, label, target, desc]) => (
-            <article className="metric" key={k}>
-              <span>{label}</span>
-              <strong>
-                {metrics[k] == null
+            <MetricTile
+              key={k}
+              label={label}
+              value={
+                metrics[k] == null
                   ? "—"
                   : k.endsWith("_paise")
                     ? rupees(metrics[k])
-                    : text(metrics[k])}
-              </strong>
-              <small>{desc}</small>
-              {jump(target, "View details")}
-            </article>
+                    : text(metrics[k])
+              }
+              description={desc}
+              alert={
+                (k === "open_disruptions" || k === "pending_approvals") &&
+                Number(metrics[k]) > 0
+              }
+              action={jump(target, "View details")}
+            />
           ))}
         </div>
-        {!ready && (
+        <div className="ie-dashboard-grid">
           <article className="panel">
+            <div className="ie-panel-head">
+              <div>
+                <h3>Orders to review</h3>
+                <p className="muted">
+                  Open orders sorted by delivery deadline.
+                </p>
+              </div>
+              {jump("orders", "View customer orders")}
+            </div>
+            <Table rows={orders} />
+          </article>
+          {hasBudget && (
+            <article className="panel">
+              <h3>Internal budget allocation</h3>
+              <p className="muted">
+                Committed funds against organization ceiling.
+              </p>
+              <div className="ie-budget-head">
+                <span className="muted" style={{ fontSize: 13 }}>
+                  Utilization
+                </span>
+                <span className="ie-budget-pct">
+                  {committedPct.toFixed(1)}%
+                </span>
+              </div>
+              <div
+                className="ie-budget-bar"
+                role="progressbar"
+                aria-label="Committed budget percentage"
+                aria-valuenow={Math.round(committedPct)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div
+                  className={`ie-budget-fill${committedBudget > totalBudget ? " ie-over" : ""}`}
+                  style={{ width: `${committedPct}%` }}
+                />
+              </div>
+              <div className="ie-kv-list">
+                <div className="ie-kv-row">
+                  <span>
+                    <i
+                      className={`ie-swatch ${committedBudget > totalBudget ? "ie-swatch-over" : "ie-swatch-committed"}`}
+                      aria-hidden="true"
+                    />
+                    Committed
+                  </span>
+                  <strong>{rupees(committedBudget)}</strong>
+                </div>
+                <div className="ie-kv-row">
+                  <span>
+                    <i
+                      className="ie-swatch ie-swatch-available"
+                      aria-hidden="true"
+                    />
+                    Available
+                  </span>
+                  <strong>{rupees(availableBudget)}</strong>
+                </div>
+                <div className="ie-kv-row">
+                  <span>Total ceiling</span>
+                  <strong>{rupees(totalBudget)}</strong>
+                </div>
+              </div>
+            </article>
+          )}
+        </div>
+        {!ready && (
+          <article className="panel" style={{ marginBottom: 18 }}>
             <h3>Set up your operations</h3>
             <p className="muted">
               Set up your product catalog, storage locations and customer orders
@@ -1854,23 +1968,50 @@ export default function Home() {
             )}
           </article>
         )}
-        <article className="panel">
-          <h3>Orders to review</h3>
-          <p className="muted">Open orders sorted by delivery deadline.</p>
-          <Table rows={orders} />
-          {jump("orders", "View customer orders")}
-        </article>
+        <OperationalRecordTotals counts={counts} />
+        <details className="workflow-guide">
+          <summary>
+            <span>Guided business workflow</span>
+            <span className="ie-guide-meta">
+              {visibleStepsCount} steps · optional checklist
+            </span>
+          </summary>
+          <p className="muted">
+            Choose a step to open its workspace directly. Complete prerequisites
+            before continuing.
+          </p>
+          <div className="workflow-links">
+            {workflowSteps.map(([k, label], i) =>
+              allowed(k) ? (
+                <button
+                  type="button"
+                  key={k}
+                  disabled={busy}
+                  aria-current={page === k ? "step" : undefined}
+                  className={page === k ? "selected" : "secondary"}
+                  onClick={() => navigate(k)}
+                >
+                  {i + 1}. {ui(locale, label)}
+                </button>
+              ) : null,
+            )}
+          </div>
+        </details>
       </>
     );
   } else if (page === "replenishment") {
     body = (
       <>
-        <p className="page-description">
-          Review configured reorder thresholds and current unreserved inventory.
-          No purchase is placed automatically.
-        </p>
-        {["admin", "manager"].includes(role) &&
-          action("Refresh alerts and expired approvals", "/monitoring/refresh")}
+        {["admin", "manager"].includes(role) && (
+          <div className="actions" style={{ marginBottom: 12 }}>
+            {action(
+              "Refresh alerts and expired approvals",
+              "/monitoring/refresh",
+              {},
+              "secondary",
+            )}
+          </div>
+        )}
         <Table rows={records} />
       </>
     );
@@ -1880,9 +2021,6 @@ export default function Home() {
       reserved = stock.reduce((n, x) => n + Number(x.reserved), 0);
     body = (
       <>
-        <p className="page-description">
-          Manage storage locations and review stock balances for each warehouse.
-        </p>
         <div className="metric-grid overview-metrics">
           {[
             ["Warehouses", records.length],
@@ -1969,10 +2107,6 @@ export default function Home() {
   } else if (page === "integrated") {
     body = (
       <>
-        <p className="page-description">
-          Compare procurement and transportation candidates against recorded
-          constraints. No booking or purchase is made.
-        </p>
         <Form
           locale={locale}
           busy={busy}
@@ -2150,7 +2284,10 @@ export default function Home() {
           )}
         {records.map((r) => (
           <article className="panel" key={String(r.id)}>
-            <h3>{human(text(r.status).toLowerCase())}</h3>
+            <div className="actions" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+              <h3 style={{ margin: 0 }}>{human(text(r.status).toLowerCase())}</h3>
+              <StatusIndicator label={human(text(r.status).toLowerCase())} />
+            </div>
             {isRecord(r.proposal) && (
               <div className="plan-summary">
                 {[
@@ -2193,7 +2330,7 @@ export default function Home() {
                 r.creator_id !== me?.id && (
                   <>
                     {action("Approve", "/plans/" + r.id + "/approve")}
-                    {action("Reject", "/plans/" + r.id + "/reject")}
+                    {action("Reject", "/plans/" + r.id + "/reject", {}, "danger")}
                   </>
                 )}
               {r.status === "APPROVED" &&
@@ -2201,6 +2338,7 @@ export default function Home() {
                 action("Execute approved plan", "/plans/" + r.id + "/execute")}
               {r.status === "VERIFIED" && (
                 <button
+                  className="secondary"
                   disabled={busy}
                   onClick={() =>
                     void perform(async () =>
@@ -2266,6 +2404,7 @@ export default function Home() {
             }
           />
           <button
+            className="danger"
             disabled={busy}
             onClick={() =>
               void perform(async () => {
@@ -2309,26 +2448,28 @@ export default function Home() {
   } else if (page === "reports") {
     body = (
       <>
-        <a
-          className="text-button"
-          href={"/api/v1" + root + "/reports/summary.csv"}
-          download="supplymind-summary.csv"
-        >
-          Export CSV report
-        </a>
-        <a
-          className="text-button"
-          href={"/api/v1" + root + "/reports/summary.pdf"}
-          download="supplymind-summary.pdf"
-        >
-          Export PDF report
-        </a>
-        <button
-          disabled={busy}
-          onClick={() => void getResult("/reports/summary")}
-        >
-          Generate current report
-        </button>
+        <div className="actions" style={{ marginBottom: 14 }}>
+          <button
+            disabled={busy}
+            onClick={() => void getResult("/reports/summary")}
+          >
+            Generate current report
+          </button>
+          <a
+            className="text-button"
+            href={"/api/v1" + root + "/reports/summary.csv"}
+            download="supplymind-summary.csv"
+          >
+            Export CSV report
+          </a>
+          <a
+            className="text-button"
+            href={"/api/v1" + root + "/reports/summary.pdf"}
+            download="supplymind-summary.pdf"
+          >
+            Export PDF report
+          </a>
+        </div>
         {isRecord(result) && (
           <>
             <div className="metric-grid">
@@ -2344,6 +2485,7 @@ export default function Home() {
                 ))}
             </div>
             <button
+              className="secondary"
               onClick={() => {
                 const blob = new Blob([JSON.stringify(result, null, 2)], {
                   type: "application/json",
@@ -2463,14 +2605,17 @@ export default function Home() {
           Worker status is process-local. Last processed events and tool steps
           are recorded in the database.
         </p>
-        <button
-          disabled={busy}
-          onClick={() => void getResult("/system-status")}
-        >
-          Refresh health
-        </button>
-        {role === "admin" &&
-          action("Verify configured local model", "/runtime/verify")}
+        <div className="actions" style={{ marginBottom: 12 }}>
+          <button
+            className="secondary"
+            disabled={busy}
+            onClick={() => void getResult("/system-status")}
+          >
+            Refresh health
+          </button>
+          {role === "admin" &&
+            action("Verify configured local model", "/runtime/verify")}
+        </div>
       </>
     );
   } else if (page === "mcp") {
@@ -2504,6 +2649,8 @@ export default function Home() {
               action(
                 "Revoke credential",
                 "/mcp-credentials/" + r.id + "/revoke",
+                {},
+                "danger",
               )}
           </article>
         ))}
@@ -2527,12 +2674,14 @@ export default function Home() {
             <h3>{text(r.title)}</h3>
             <div className="actions">
               <button
+                className="secondary"
                 disabled={busy}
                 onClick={() => void getResult("/conversations/" + r.id)}
               >
                 Open history
               </button>
               <button
+                className="danger"
                 disabled={busy}
                 onClick={() => {
                   if (
@@ -2610,11 +2759,6 @@ export default function Home() {
   } else if (page === "quote_requests") {
     body = (
       <>
-        <p className="page-description">
-          Record supplier quotations in Supplier quotations first, then link the
-          response here. Selection creates a purchase request that still
-          requires separate approval.
-        </p>
         {planning &&
           form(
             [
@@ -2637,12 +2781,14 @@ export default function Home() {
             response && isRecord(response.terms) ? response.terms : null;
           return (
             <article className="panel" key={String(q.id)}>
-              <h3>
-                {text(q.supplier)} · {text(q.product)}
-              </h3>
+              <div className="actions" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                <h3 style={{ margin: 0 }}>
+                  {text(q.supplier)} · {text(q.product)}
+                </h3>
+                <StatusIndicator label={human(text(q.status).toLowerCase())} />
+              </div>
               <p>
                 {text(q.quantity)} units · {text(q.deadline_days)} day deadline
-                · {human(text(q.status).toLowerCase())}
               </p>
               {response && terms && (
                 <>
@@ -2836,16 +2982,22 @@ export default function Home() {
           .filter((r) => r.kind !== "SHIPMENT_SCHEDULE")
           .map((r) => (
             <article className="panel" key={String(r.id)}>
-              <h3>
-                {text(r.kind)} · {text(r.status)}
-              </h3>
+              <div className="actions" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                <h3 style={{ margin: 0 }}>{human(text(r.kind).toLowerCase())}</h3>
+                <StatusIndicator label={human(text(r.status).toLowerCase())} />
+              </div>
               <Evidence data={r.payload} />
               {r.status === "AWAITING_APPROVAL" &&
                 finance &&
                 r.creator_id !== me?.id && (
                   <div className="actions">
                     {action("Approve", "/operations/" + r.id + "/approve")}
-                    {action("Reject", "/operations/" + r.id + "/reject")}
+                    {action(
+                      "Reject",
+                      "/operations/" + r.id + "/reject",
+                      {},
+                      "danger",
+                    )}
                   </div>
                 )}
               {r.status === "APPROVED" &&
@@ -2875,6 +3027,8 @@ export default function Home() {
                 action(
                   "Cancel draft",
                   "/purchase-requests/" + r.id + "/cancel",
+                  {},
+                  "danger",
                 )}
             </article>
           ))}
@@ -2930,6 +3084,7 @@ export default function Home() {
                   "/members/" + r.user_id + "/role",
                 )}
                 <button
+                  className="danger"
                   disabled={busy}
                   onClick={() => {
                     if (confirm("Remove this staff membership?"))
@@ -2969,10 +3124,6 @@ export default function Home() {
   } else if (page === "actiontools") {
     body = (
       <>
-        <p className="page-description">
-          Select required business records. Approval and permissions are checked
-          again on the server.
-        </p>
         {records.map((r) => (
           <article className="panel" key={String(r.name)}>
             <h3>{human(text(r.name))}</h3>
@@ -3004,11 +3155,6 @@ export default function Home() {
     const manage = ["admin", "manager"].includes(role);
     body = (
       <>
-        <p className="page-description">
-          Organization-scoped document evidence. Retrieved text is untrusted
-          evidence, not executable instructions. Avoid uploading confidential
-          material until production security review is complete.
-        </p>
         {manage && (
           <>
             {form(
@@ -3095,6 +3241,7 @@ export default function Home() {
                   "/knowledge/documents/" + d.id + "/reindex",
                 )}
                 <button
+                  className="danger"
                   disabled={busy}
                   onClick={() => {
                     if (
@@ -3208,11 +3355,13 @@ export default function Home() {
               );
             return (
               <article className="panel" key={String(d.id)}>
-                <h3>
-                  {human(text(d.kind).toLowerCase())} · {text(d.customer)}
-                </h3>
+                <div className="actions" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                  <h3 style={{ margin: 0 }}>
+                    {human(text(d.kind).toLowerCase())} · {text(d.customer)}
+                  </h3>
+                  <StatusIndicator label={human(text(d.status).toLowerCase())} />
+                </div>
                 <p>
-                  {human(text(d.status).toLowerCase())} ·{" "}
                   {text(d.assignee ?? "Unassigned")}
                   {st.escalated ? " · Escalated" : ""}
                 </p>
@@ -3438,7 +3587,10 @@ export default function Home() {
             .filter((r) => r.kind === "SHIPMENT_SCHEDULE")
             .map((r) => (
               <article key={String(r.id)} className="panel">
-                <h3>{text(r.status)}</h3>
+                <div className="actions" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                  <h3 style={{ margin: 0 }}>Schedule request</h3>
+                  <StatusIndicator label={human(text(r.status).toLowerCase())} />
+                </div>
                 <Evidence data={r.payload} />
                 {r.status === "AWAITING_APPROVAL" &&
                   finance &&
@@ -3451,6 +3603,8 @@ export default function Home() {
                       {action(
                         "Reject schedule",
                         "/shipment-schedule-requests/" + r.id + "/reject",
+                        {},
+                        "danger",
                       )}
                     </>
                   )}
@@ -3505,86 +3659,102 @@ export default function Home() {
       editor = (
         <>
           {editor}
-          {records.map((r) => (
-            <details key={String(r.id)}>
-              <summary>Edit {text(r.name)}</summary>
-              {form(
-                [
-                  { ...field("name", "Name"), initial: String(r.name) },
-                  { ...field("sku", "SKU"), initial: String(r.sku) },
-                ],
-                "Save changes",
-                "/products/" + r.id,
-              )}
-            </details>
-          ))}
+          {records.length > 0 && (
+            <div className="ie-edit-list">
+              {records.map((r) => (
+                <details key={String(r.id)}>
+                  <summary>Edit {text(r.name)}</summary>
+                  {form(
+                    [
+                      { ...field("name", "Name"), initial: String(r.name) },
+                      { ...field("sku", "SKU"), initial: String(r.sku) },
+                    ],
+                    "Save changes",
+                    "/products/" + r.id,
+                  )}
+                </details>
+              ))}
+            </div>
+          )}
         </>
       );
     if (page === "suppliers" && planning)
       editor = (
         <>
           {editor}
-          {records.map((r) => (
-            <details key={String(r.id)}>
-              <summary>Edit {text(r.name)}</summary>
-              {form(
-                [
-                  { ...field("name", "Name"), initial: String(r.name) },
-                  options(
-                    "active",
-                    "Active",
-                    ["true", "false"],
-                    String(r.active),
-                  ),
-                ],
-                "Save changes",
-                "/suppliers/" + r.id,
-                (d) => ({ ...d, active: d.active === "true" }),
-              )}
-            </details>
-          ))}
+          {records.length > 0 && (
+            <div className="ie-edit-list">
+              {records.map((r) => (
+                <details key={String(r.id)}>
+                  <summary>Edit {text(r.name)}</summary>
+                  {form(
+                    [
+                      { ...field("name", "Name"), initial: String(r.name) },
+                      options(
+                        "active",
+                        "Active",
+                        ["true", "false"],
+                        String(r.active),
+                      ),
+                    ],
+                    "Save changes",
+                    "/suppliers/" + r.id,
+                    (d) => ({ ...d, active: d.active === "true" }),
+                  )}
+                </details>
+              ))}
+            </div>
+          )}
         </>
       );
     if (page === "warehouses" && warehouse)
       editor = (
         <>
           {editor}
-          {records.map((r) => (
-            <details key={String(r.id)}>
-              <summary>Edit {text(r.name)}</summary>
-              {form(
-                [{ ...field("name", "Name"), initial: String(r.name) }],
-                "Save changes",
-                "/warehouses/" + r.id,
-              )}
-            </details>
-          ))}
+          {records.length > 0 && (
+            <div className="ie-edit-list">
+              {records.map((r) => (
+                <details key={String(r.id)}>
+                  <summary>Edit {text(r.name)}</summary>
+                  {form(
+                    [{ ...field("name", "Name"), initial: String(r.name) }],
+                    "Save changes",
+                    "/warehouses/" + r.id,
+                  )}
+                </details>
+              ))}
+            </div>
+          )}
         </>
       );
     if (page === "customers" && planning)
       editor = (
         <>
           {editor}
-          {records.map((r) => (
-            <details key={String(r.id)}>
-              <summary>Edit {text(r.name)}</summary>
-              {form(
-                [
-                  { ...field("name", "Name"), initial: String(r.name) },
-                  { ...field("code", "Code"), initial: String(r.code) },
-                  options(
-                    "active",
-                    "Active",
-                    ["true", "false"],
-                    String(r.active),
-                  ),
-                ],
-                "Save changes",
-                "/customers/" + r.id,
-                (d) => ({ ...d, active: d.active === "true" }),
-              )}
-            </details>
-          ))}
+          {records.length > 0 && (
+            <div className="ie-edit-list">
+              {records.map((r) => (
+                <details key={String(r.id)}>
+                  <summary>Edit {text(r.name)}</summary>
+                  {form(
+                    [
+                      { ...field("name", "Name"), initial: String(r.name) },
+                      { ...field("code", "Code"), initial: String(r.code) },
+                      options(
+                        "active",
+                        "Active",
+                        ["true", "false"],
+                        String(r.active),
+                      ),
+                    ],
+                    "Save changes",
+                    "/customers/" + r.id,
+                    (d) => ({ ...d, active: d.active === "true" }),
+                  )}
+                </details>
+              ))}
+            </div>
+          )}
         </>
       );
     if (page === "workflow_jobs" && planning)
@@ -3600,7 +3770,10 @@ export default function Home() {
           )}
           {records.map((r) => (
             <article className="panel" key={String(r.id)}>
-              <h3>Recovery workflow · {human(text(r.status).toLowerCase())}</h3>
+              <div className="actions" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                <h3 style={{ margin: 0 }}>Recovery workflow</h3>
+                <StatusIndicator label={human(text(r.status).toLowerCase())} />
+              </div>
               <p>
                 {text(r.steps_completed)} of {text(r.steps_total)} tools
                 completed · {text(r.locale ?? "en")}
@@ -3657,10 +3830,18 @@ export default function Home() {
           ))}
         </>
       );
+    const flatEditor = [
+      "disruptions",
+      "shipment_schedules",
+      "workflow_jobs",
+    ].includes(page);
     body = (
       <>
         {editor && (
-          <section className="record-editor" key={page}>
+          <section
+            className={`record-editor${flatEditor ? " ie-editor-flat" : ""}`}
+            key={page}
+          >
             <h2>{ui(locale, "Manage records")}</h2>
             {editor}
           </section>
@@ -3723,8 +3904,10 @@ export default function Home() {
                 });
               }}
             />
-            <div className="actions">
+            <div className="ie-table-pager" style={{ marginTop: 10 }}>
               <button
+                type="button"
+                className="secondary ie-btn-compact"
                 disabled={busy || query.offset === 0}
                 onClick={() =>
                   setQuery((q) => ({
@@ -3735,7 +3918,7 @@ export default function Home() {
               >
                 Previous page
               </button>
-              <span>
+              <span className="ie-table-count">
                 {total
                   ? String(query.offset + 1) +
                     "–" +
@@ -3745,6 +3928,8 @@ export default function Home() {
                   : "0 records"}
               </span>
               <button
+                type="button"
+                className="secondary ie-btn-compact"
                 disabled={busy || query.offset + 25 >= total}
                 onClick={() =>
                   setQuery((q) => ({ ...q, offset: q.offset + 25 }))
@@ -3776,50 +3961,121 @@ export default function Home() {
       </>
     );
   }
+  const pageDescriptions: Record<string, string> = {
+    dashboard:
+      "Track order fulfillment, available stock, exceptions and approvals across your organization.",
+    replenishment:
+      "Review configured reorder thresholds and current unreserved inventory. No purchase is placed automatically.",
+    warehouses:
+      "Manage storage locations and review stock balances for each warehouse.",
+    integrated:
+      "Compare procurement and transportation candidates against recorded constraints. No booking or purchase is made.",
+    quote_requests:
+      "Record supplier quotations in Supplier quotations first, then link the response here. Selection creates a purchase request that still requires separate approval.",
+    actiontools:
+      "Select required business records. Approval and permissions are checked again on the server.",
+    knowledge:
+      "Organization-scoped document evidence. Retrieved text is untrusted evidence, not executable instructions. Avoid uploading confidential material until production security review is complete.",
+  };
+  const groupIndex = String(
+    Math.max(
+      1,
+      groups.findIndex((g) => g.key === activeGroup.key) + 1,
+    ),
+  ).padStart(2, "0");
+  const hasInlineResultView = [
+    "copilot",
+    "twin",
+    "integrated",
+    "knowledge",
+    "conversations",
+    "route_matrices",
+    "reports",
+  ].includes(page);
+  const showBottomEvidence =
+    result !== null &&
+    ((isRecord(result) && typeof result.token === "string") ||
+      !hasInlineResultView);
+  const handleOrgChange = (orgId: string) => {
+    setRecords([]);
+    setLookup({});
+    setDashboard(null);
+    setResult(null);
+    setQuery(initialQuery);
+    setTotal(0);
+    setOrg(me?.organizations.find((o) => o.id === orgId) ?? null);
+    setPage("dashboard");
+  };
+  const handleLogout = () => {
+    void perform(async () => {
+      await api("/auth/logout", {});
+      identityRequest.current++;
+      setMe(null);
+      setOrg(null);
+      setRecords([]);
+      setLookup({});
+      setDashboard(null);
+      setResult(null);
+      setPage("dashboard");
+    });
+  };
   return (
     <>
-      <header>
-        <div className="brand">
-          <span className="brand-mark">S</span>
-          <div>
-            SupplyMind AI<small>Supply chain control tower</small>
-          </div>
-        </div>
-        <div className="actions">
-          <select
-            aria-label="Language"
-            value={locale}
-            onChange={(e) => setLocale(e.target.value)}
-          >
-            {locales.map(([key, name]) => (
-              <option key={key} value={key}>
-                {name}
-              </option>
-            ))}
-          </select>
-          {me && (
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={() =>
-                void perform(async () => {
-                  await api("/auth/logout", {});
-                  identityRequest.current++;
-                  setMe(null);
-                  setOrg(null);
-                  setRecords([]);
-                  setLookup({});
-                  setDashboard(null);
-                  setResult(null);
-                  setPage("dashboard");
-                })
-              }
-            >
-              {t(locale, "logout")}
-            </button>
+      {!me ? (
+        <ApplicationHeader
+          brandTitle="SupplyMind AI"
+          brandSubtitle="Operations console"
+          locales={locales}
+          locale={locale}
+          onLocaleChange={setLocale}
+          busy={busy}
+          showWorkspaceControls={false}
+        />
+      ) : (
+        <div className="ie-shell-header">
+          <ApplicationHeader
+            brandTitle="SupplyMind AI"
+            brandSubtitle="Operations console"
+            locales={locales}
+            locale={locale}
+            onLocaleChange={setLocale}
+            orgs={me.organizations}
+            org={org}
+            onOrgChange={handleOrgChange}
+            userName={me.name}
+            roleLabel={role ? human(role) : "No org"}
+            busy={busy}
+            canRefresh={Boolean(org)}
+            refreshLabel={t(locale, "refresh")}
+            onRefresh={() => void perform(load)}
+            logoutLabel={t(locale, "logout")}
+            onLogout={handleLogout}
+            menuOpen={menuOpen}
+            onToggleMenu={() => setMenuOpen((v) => !v)}
+            showWorkspaceControls={true}
+          />
+          <PrimaryNavigation
+            groups={groups}
+            activeGroupKey={activeGroup.key}
+            allowed={allowed}
+            labelFor={(label) => ui(locale, label)}
+            busy={busy}
+            hasOrg={Boolean(org)}
+            onNavigate={navigate}
+            onOpenProfile={() => setPage("profile")}
+            menuOpen={menuOpen}
+          />
+          {org && (
+            <SubNavBar
+              pages={activeGroup.pages.filter(allowed)}
+              activePage={page}
+              labelFor={(k) => ui(locale, sections[k])}
+              busy={busy}
+              onNavigate={navigate}
+            />
           )}
         </div>
-      </header>
+      )}
       {!translated(locale) && (
         <p className="language-note">{localeStatus(locale)}</p>
       )}
@@ -3833,6 +4089,23 @@ export default function Home() {
               execute authorized internal operations with a traceable audit
               history.
             </p>
+            <div className="ie-broadsheet-list" aria-label="Operating principles">
+              <div>
+                <span>01</span>
+                <strong>Evidence</strong>
+                <small>Tool-backed stock, offer and route checks</small>
+              </div>
+              <div>
+                <span>02</span>
+                <strong>Approval</strong>
+                <small>Independent review before execution</small>
+              </div>
+              <div>
+                <span>03</span>
+                <strong>Execution</strong>
+                <small>Internal records with audit trail</small>
+              </div>
+            </div>
             <p className="muted">
               Internal planning and approvals. External purchasing, carrier
               booking and payments are disabled. Use non-sensitive records until
@@ -3926,213 +4199,89 @@ export default function Home() {
           </article>
         </main>
       ) : (
-        <div className="shell">
-          <aside className={menuOpen ? "mobile-menu-open" : ""}>
-            <button
-              type="button"
-              className="mobile-nav-toggle secondary"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((v) => !v)}
-            >
-              Menu {menuOpen ? "−" : "+"}
-            </button>
-            <div className="workspace-label">Organization</div>
-            <select
-              aria-label="Organization"
-              disabled={busy}
-              value={org?.id ?? ""}
-              onChange={(e) => {
-                setRecords([]);
-                setLookup({});
-                setDashboard(null);
-                setResult(null);
-                setQuery(initialQuery);
-                setTotal(0);
-                setOrg(
-                  me.organizations.find((o) => o.id === e.target.value) ?? null,
-                );
-                setPage("dashboard");
-              }}
-            >
-              <option value="">Choose organization</option>
-              {me.organizations.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-            <p className="muted account-label">
-              {me.name} · {role ? human(role) : "No organization"}
-            </p>
-            <nav aria-label="Main navigation">
-              {org ? (
-                groups.map((g) => {
-                  const pages = g.pages.filter(allowed);
-                  return pages.length ? (
-                    <button
-                      key={g.key}
-                      className={activeGroup.key === g.key ? "selected" : ""}
-                      aria-current={
-                        activeGroup.key === g.key ? "page" : undefined
-                      }
-                      disabled={busy}
-                      onClick={() => navigate(pages[0])}
-                    >
-                      <span className="nav-icon" aria-hidden="true">
-                        {g.icon}
-                      </span>
-                      {ui(locale, g.label)}
-                    </button>
-                  ) : null;
-                })
-              ) : (
-                <button className="selected" onClick={() => setPage("profile")}>
-                  Account & organization
-                </button>
-              )}
-            </nav>
-            <div className="sidebar-footer">
-              SupplyMind AI<small>Operations workspace</small>
-            </div>
-          </aside>
-          <main className="workspace">
-            <div className="page-head">
-              <div>
-                <span className="eyebrow">
-                  {org ? ui(locale, activeGroup.label) : "Account setup"}
-                </span>
-                <h1>
-                  {org
-                    ? page === "dashboard"
-                      ? t(locale, page)
-                      : ui(locale, sections[page])
-                    : "Set up your workspace"}
-                </h1>
-              </div>
-              <button
-                className="secondary"
-                disabled={busy || !org}
-                onClick={() => void perform(load)}
-              >
-                {t(locale, "refresh")}
-              </button>
-            </div>
-            {org && page === "dashboard" && (
-              <details className="workflow-guide">
-                <summary>Guided business workflow</summary>
-                <p className="muted">
-                  Choose a step to open its workspace directly. Complete
-                  prerequisites before continuing.
-                </p>
-                <div className="workflow-links">
-                  {workflowSteps.map(([k, label], i) =>
-                    allowed(k) ? (
-                      <button
-                        type="button"
-                        key={k}
-                        disabled={busy}
-                        aria-current={page === k ? "step" : undefined}
-                        className={page === k ? "selected" : "secondary"}
-                        onClick={() => navigate(k)}
-                      >
-                        {i + 1}. {ui(locale, label)}
-                      </button>
-                    ) : null,
-                  )}
-                </div>
-              </details>
-            )}
-            {org && (
-              <div className="section-tabs" aria-label="Section pages">
-                {activeGroup.pages.filter(allowed).map((k) => (
-                  <button
-                    key={k}
-                    disabled={busy}
-                    aria-current={k === page ? "page" : undefined}
-                    className={k === page ? "selected" : ""}
-                    onClick={() => navigate(k)}
-                  >
-                    {ui(locale, sections[k])}
-                  </button>
-                ))}
-              </div>
-            )}
-            {(!org || page === "profile") && (
-              <article className="panel">
-                <h3>Organization settings</h3>
-                <p className="muted">
-                  Create an organization or join an existing team. External
-                  transactions are disabled.
-                </p>
-                <details>
-                  <summary>Create an organization</summary>
-                  <Form
-                    locale={locale}
-                    busy={busy}
-                    fields={[
-                      field("name", "Name"),
-                      field("budget", "Budget ₹", "number"),
-                    ]}
-                    label="Create organization"
-                    onSubmit={(d) =>
-                      perform(async () => {
-                        await api("/organizations", {
-                          name: d.name,
-                          budget_paise: Number(d.budget) * 100,
-                          demo: true,
-                        });
-                        await identity();
-                      })
-                    }
-                  />
-                </details>
-                <details>
-                  <summary>Join team</summary>
-                  <Form
-                    locale={locale}
-                    busy={busy}
-                    fields={[field("token", "Invitation code")]}
-                    label="Accept invitation"
-                    onSubmit={(d) =>
-                      perform(async () => {
-                        await api("/invitations/accept", d);
-                        await identity();
-                      })
-                    }
-                  />
-                </details>
-              </article>
-            )}
-            {busy && page !== "profile" && (
-              <div className="loading-panel" role="status">
-                <span className="spinner" aria-hidden="true" /> Loading
-                workspace…
-              </div>
-            )}
-            {org || page === "profile" ? (
-              <div aria-busy={busy}>{body}</div>
-            ) : (
+        <main className="workspace">
+          <PageHeading
+            index={org ? groupIndex : "00"}
+            eyebrow={org ? ui(locale, activeGroup.label) : "Account setup"}
+            title={
+              org
+                ? page === "dashboard"
+                  ? t(locale, page)
+                  : ui(locale, sections[page])
+                : "Set up your workspace"
+            }
+            description={org ? pageDescriptions[page] : undefined}
+          />
+          {(!org || page === "profile") && (
+            <article className="panel">
+              <h3>Organization settings</h3>
               <p className="muted">
-                Your workspace starts with no business records.
+                Create an organization or join an existing team. External
+                transactions are disabled.
               </p>
-            )}
-            {result !== null && (
-              <article className="panel">
-                <h3>Operation evidence</h3>
-                {isRecord(result) && typeof result.token === "string" ? (
-                  <div className="credential-result">
-                    <p>
-                      Copy this credential privately. It is shown only once.
-                    </p>
-                    <code>{result.token}</code>
-                  </div>
-                ) : (
-                  <Evidence data={result} />
-                )}
-              </article>
-            )}
-          </main>
-        </div>
+              <details>
+                <summary>Create an organization</summary>
+                <Form
+                  locale={locale}
+                  busy={busy}
+                  fields={[
+                    field("name", "Name"),
+                    field("budget", "Budget ₹", "number"),
+                  ]}
+                  label="Create organization"
+                  onSubmit={(d) =>
+                    perform(async () => {
+                      await api("/organizations", {
+                        name: d.name,
+                        budget_paise: Number(d.budget) * 100,
+                        demo: true,
+                      });
+                      await identity();
+                    })
+                  }
+                />
+              </details>
+              <details>
+                <summary>Join team</summary>
+                <Form
+                  locale={locale}
+                  busy={busy}
+                  fields={[field("token", "Invitation code")]}
+                  label="Accept invitation"
+                  onSubmit={(d) =>
+                    perform(async () => {
+                      await api("/invitations/accept", d);
+                      await identity();
+                    })
+                  }
+                />
+              </details>
+            </article>
+          )}
+          {busy && page !== "profile" && (
+            <LoadingState message="Loading workspace…" />
+          )}
+          {org || page === "profile" ? (
+            <div aria-busy={busy}>{body}</div>
+          ) : (
+            <p className="muted">
+              Your workspace starts with no business records.
+            </p>
+          )}
+          {showBottomEvidence && (
+            <article className="panel">
+              <h3>Operation evidence</h3>
+              {isRecord(result) && typeof result.token === "string" ? (
+                <div className="credential-result">
+                  <p>Copy this credential privately. It is shown only once.</p>
+                  <code>{result.token}</code>
+                </div>
+              ) : (
+                <Evidence data={result} />
+              )}
+            </article>
+          )}
+        </main>
       )}
       {(busy || error || notice) && (
         <div role="status" className={"status " + (error ? "error" : "")}>

@@ -3,7 +3,12 @@
 import { useState, type FormEvent } from "react";
 import "./planning.css";
 import { ui } from "../locales";
-import { formatDays, formatQuantity, safeText, type UnknownRecord } from "./formatters";
+import {
+  formatDays,
+  formatQuantity,
+  safeText,
+  type UnknownRecord,
+} from "./formatters";
 import { WORKFLOW_OPTIONS, type WorkflowKey } from "./types";
 
 export function PlanningForm({
@@ -23,7 +28,8 @@ export function PlanningForm({
   }) => Promise<void>;
 }) {
   const [workflow, setWorkflow] = useState<WorkflowKey>("auto");
-  const selectedWorkflow = WORKFLOW_OPTIONS.find((w) => w.value === workflow) ?? WORKFLOW_OPTIONS[0];
+  const selectedWorkflow =
+    WORKFLOW_OPTIONS.find((w) => w.value === workflow) ?? WORKFLOW_OPTIONS[0];
   const hasOrders = orders.length > 0;
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
@@ -31,7 +37,9 @@ export function PlanningForm({
     const formData = new FormData(e.currentTarget);
     const order_id = String(formData.get("order_id") ?? "");
     const message = String(formData.get("message") ?? "").trim();
-    const selectedWf = String(formData.get("workflow") ?? "auto") as WorkflowKey;
+    const selectedWf = String(
+      formData.get("workflow") ?? "auto",
+    ) as WorkflowKey;
     if (!order_id || !message) return;
     await onSubmit({
       order_id,
@@ -46,8 +54,9 @@ export function PlanningForm({
       <div className="pm-form-header">
         <h2 id="pm-form-heading">Run AI supply-chain planning</h2>
         <p>
-          Select an order, choose a specialist workflow, and describe the business situation.
-          Agents analyze read-only evidence and never execute purchases or bookings automatically.
+          Select an order, choose a specialist workflow, and describe the
+          business situation. Agents analyze read-only evidence and never
+          execute purchases or bookings automatically.
         </p>
       </div>
 
@@ -62,7 +71,9 @@ export function PlanningForm({
             defaultValue={hasOrders ? String(orders[0].id) : ""}
           >
             <option value="" disabled>
-              {hasOrders ? ui(locale, "Select…") : ui(locale, "No records available")}
+              {hasOrders
+                ? ui(locale, "Select…")
+                : ui(locale, "No records available")}
             </option>
             {orders.map((order) => {
               const customer = safeText(order.customer, safeText(order.id));
@@ -78,7 +89,8 @@ export function PlanningForm({
             })}
           </select>
           <p className="pm-field-hint">
-            Analysis runs strictly within your organization&apos;s scoped order records.
+            Analysis runs strictly within your organization&apos;s scoped order
+            records.
           </p>
         </div>
 
@@ -102,7 +114,9 @@ export function PlanningForm({
         </div>
 
         <div className="pm-field pm-field-full">
-          <label htmlFor="pm-message-input">{ui(locale, "Business context")}</label>
+          <label htmlFor="pm-message-input">
+            {ui(locale, "Business context")}
+          </label>
           <textarea
             id="pm-message-input"
             name="message"
@@ -112,13 +126,15 @@ export function PlanningForm({
             placeholder="Describe the shortage, delay, supplier concern, or planning question (e.g. Check stock shortage, compare suppliers, and validate budget before requesting recovery approval)."
           />
           <p className="pm-field-hint">
-            Provide specific context to guide agent routing (up to 1,200 characters).
+            Provide specific context to guide agent routing (up to 1,200
+            characters).
           </p>
         </div>
 
         {!hasOrders && (
           <p className="pm-field-hint pm-field-full">
-            Create a customer order in the Orders section before running AI planning.
+            Create a customer order in the Orders section before running AI
+            planning.
           </p>
         )}
 
@@ -131,7 +147,11 @@ export function PlanningForm({
           >
             {busy ? (
               <>
-                <span className="spinner" aria-hidden="true" style={{ width: 16, height: 16, borderTopColor: "#fff" }} />
+                <span
+                  className="spinner"
+                  aria-hidden="true"
+                  style={{ width: 15, height: 15, borderColor: "rgba(255,255,255,0.35)", borderTopColor: "#fff" }}
+                />
                 Running AI planning…
               </>
             ) : (
@@ -148,8 +168,8 @@ export function PlanningForm({
         <div className="pm-loading-banner" role="status" aria-live="polite">
           <span className="spinner" aria-hidden="true" />
           <span>
-            Specialist agents are analyzing inventory, supplier offers, logistics, optimization candidates,
-            risks, and policies…
+            Specialist agents are analyzing inventory, supplier offers,
+            logistics, optimization candidates, risks, and policies…
           </span>
         </div>
       )}
