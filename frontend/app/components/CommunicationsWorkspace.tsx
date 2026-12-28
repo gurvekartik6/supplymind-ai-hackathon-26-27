@@ -24,7 +24,8 @@ export function CommunicationsWorkspace({ root, request, busy, onNotice }: {
   const [subject, setSubject] = useState("Supply chain operations update");
   const [emailBody, setEmailBody] = useState("");
   const [confirmConsent, setConfirmConsent] = useState(false);
-  const [confirmSend, setConfirmSend] = useState(false);
+  const [confirmMessage, setConfirmMessage] = useState(false);
+  const [confirmEmail, setConfirmEmail] = useState(false);
   const [error, setError] = useState("");
   const refresh = useCallback(async () => {
     const [p, o] = await Promise.all([
@@ -48,26 +49,26 @@ export function CommunicationsWorkspace({ root, request, busy, onNotice }: {
   const queueMessage = async (e: React.FormEvent) => {
     e.preventDefault(); setError("");
     try {
-      if (!confirmSend) throw new Error("Confirm the message queue request before continuing.");
+      if (!confirmMessage) throw new Error("Confirm the message queue request before continuing.");
       await saveConsent();
       const result = await request(root + "/communications/messages", {
         channel, recipient: recipient.trim(), body,
         idempotency_key: crypto.randomUUID(), confirm_send: true,
       }) as Row;
       onNotice("Message queued (" + value(result.status) + "). Delivery still depends on the configured Twilio worker and provider account.");
-      setBody(""); setConfirmSend(false); await refresh();
+      setBody(""); setConfirmMessage(false); await refresh();
     } catch (e) { setError(e instanceof Error ? e.message : "Message could not be queued."); }
   };
   const queueEmail = async (e: React.FormEvent) => {
     e.preventDefault(); setError("");
     try {
-      if (!confirmSend) throw new Error("Confirm the email queue request before continuing.");
+      if (!confirmEmail) throw new Error("Confirm the email queue request before continuing.");
       const result = await request(root + "/communications/emails", {
         recipient: email.trim(), subject, body: emailBody,
         idempotency_key: crypto.randomUUID(), confirm_send: true,
       }) as Row;
       onNotice("Email queued (" + value(result.status) + "). Delivery still depends on the configured Resend worker and verified sender.");
-      setEmailBody(""); setConfirmSend(false); await refresh();
+      setEmailBody(""); setConfirmEmail(false); await refresh();
     } catch (e) { setError(e instanceof Error ? e.message : "Email could not be queued."); }
   };
   return (
@@ -102,8 +103,8 @@ export function CommunicationsWorkspace({ root, request, busy, onNotice }: {
             <label>Consent source<input required value={consentSource} onChange={e => setConsentSource(e.target.value)} /></label>
             <label>Message<textarea required maxLength={1500} rows={4} value={body} onChange={e => setBody(e.target.value)} placeholder="Write the operational update…" /></label>
             <label className="ie-check-label"><input type="checkbox" checked={confirmConsent} onChange={e => setConfirmConsent(e.target.checked)} /> I have verified explicit recipient opt-in for this channel.</label>
-            <label className="ie-check-label"><input type="checkbox" checked={confirmSend} onChange={e => setConfirmSend(e.target.checked)} /> Queue this message for delivery.</label>
-            <button type="submit" disabled={busy || !confirmConsent || !confirmSend || !recipient.trim() || !body.trim()}>Record consent &amp; queue message</button>
+            <label className="ie-check-label"><input type="checkbox" checked={confirmMessage} onChange={e => setConfirmMessage(e.target.checked)} /> Queue this message for delivery.</label>
+            <button type="submit" disabled={busy || !confirmConsent || !confirmMessage || !recipient.trim() || !body.trim()}>Record consent &amp; queue message</button>
           </form>
         </section>
         <section className="panel">
@@ -113,8 +114,8 @@ export function CommunicationsWorkspace({ root, request, busy, onNotice }: {
             <label>Recipient email<input type="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="operations@example.com" /></label>
             <label>Subject<input required maxLength={200} value={subject} onChange={e => setSubject(e.target.value)} /></label>
             <label>Email content<textarea required maxLength={10000} rows={5} value={emailBody} onChange={e => setEmailBody(e.target.value)} placeholder="Write the operational email…" /></label>
-            <label className="ie-check-label"><input type="checkbox" checked={confirmSend} onChange={e => setConfirmSend(e.target.checked)} /> Queue this email for delivery.</label>
-            <button type="submit" disabled={busy || !confirmSend || !email.trim() || !emailBody.trim()}>Queue operational email</button>
+            <label className="ie-check-label"><input type="checkbox" checked={confirmEmail} onChange={e => setConfirmEmail(e.target.checked)} /> Queue this email for delivery.</label>
+            <button type="submit" disabled={busy || !confirmEmail || !email.trim() || !emailBody.trim()}>Queue operational email</button>
           </form>
         </section>
       </div>
