@@ -23,6 +23,7 @@ import {
   StatusIndicator,
 } from "./components/ui";
 import { OperationalRecordTotals } from "./components/OperationalRecordTotals";
+import { CommunicationsWorkspace } from "./components/CommunicationsWorkspace";
 type Row = Record<string, unknown>;
 type Org = { id: string; name: string; role: string };
 type Me = { id: string; name: string; organizations: Org[] };
@@ -83,6 +84,7 @@ const sections: Record<string, string> = {
   actiontools: "Action tools",
   mcp: "Integration access",
   system_status: "System status",
+  communications: "Communications & integrations",
 };
 
 const groups = [
@@ -146,6 +148,12 @@ const groups = [
       "knowledge",
       "conversations",
     ],
+  },
+  {
+    key: "communications",
+    label: "Communications",
+    icon: "✉",
+    pages: ["communications"],
   },
   {
     key: "approvals",
@@ -1355,6 +1363,7 @@ export default function Home() {
   const allowed = (k: string) =>
     k in sections &&
     (!technical.has(k) || role === "admin") &&
+    (k !== "communications" || ["admin", "manager", "auditor"].includes(role)) &&
     (k !== "audit" || ["admin", "manager", "auditor"].includes(role)) &&
     (k !== "team" || ["admin", "manager"].includes(role));
   const activeGroup = groups.find((g) => g.pages.includes(page)) ?? groups[0];
@@ -1480,7 +1489,14 @@ export default function Home() {
       if (current()) setter(value);
     };
     apply(setResult, null);
-    if (page === "dashboard") {
+    if (page === "communications") {
+      apply(setRecords, []);
+      apply(setLookup, {});
+      return;
+    }
+    if (page === "communications") {
+    body = <CommunicationsWorkspace root={root} request={api} busy={busy} onNotice={setNotice} />;
+  } else if (page === "dashboard") {
       apply(setDashboard, (await api(root + "/dashboard")) as Row);
       return;
     }
@@ -4056,6 +4072,7 @@ export default function Home() {
   const pageDescriptions: Record<string, string> = {
     dashboard:
       "Track order fulfillment, available stock, exceptions and approvals across your organization.",
+    communications: "Manage provider readiness, consent-gated WhatsApp and SMS messages, operational email and durable delivery history.",
     replenishment:
       "Review configured reorder thresholds and current unreserved inventory. No purchase is placed automatically.",
     warehouses:
